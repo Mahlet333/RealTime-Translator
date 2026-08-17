@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+<title>Glance — Live Translate</title>
+<style>
+  :root{
+    --bg: #0B0D0E;
+    --surface: #16191B;
+    --surface-2: #1F2326;
+    --ink: #F2F0EA;
+    --ink-dim: #9AA0A0;
+    --amber: #E8A33D;
+    --zh: #C23B3B;
+    --fr: #2C5F8A;
+    --other: #6B9E78;
+    --mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color: transparent;}
+  html,body{height:100%; margin:0; background:var(--bg); overscroll-behavior:none;}
+  body{font-family:var(--sans); color:var(--ink);}
+
+  #app{position:relative; width:100%; height:100dvh; overflow:hidden; background:#000;}
+
+  #video{position:absolute; inset:0; width:100%; height:100%; object-fit:cover; filter:saturate(1.02);}
+  #canvas{display:none;}
+
+  /* Viewfinder brackets */
+  .viewfinder{position:absolute; inset:0; pointer-events:none; display:flex; align-items:center; justify-content:center;}
+  .brackets{width:min(88vw, 520px); aspect-ratio:1/1.15; opacity:.85;}
+  .bracket-path{stroke:var(--amber); stroke-width:2.5; fill:none; transition:stroke .25s ease;}
+  .viewfinder.scanning .bracket-path{stroke:#FFD98A; animation:pulseStroke 1.1s ease-in-out infinite;}
+  @keyframes pulseStroke{0%,100%{opacity:.6;} 50%{opacity:1;}}
+
+  .scanline{position:absolute; left:8%; right:8%; height:2px; background:linear-gradient(90deg, transparent, var(--amber), transparent); opacity:0; top:20%;}
+  .viewfinder.scanning .scanline{opacity:.9; animation:sweep 1.6s ease-in-out infinite;}
+  @keyframes sweep{0%{top:18%;} 50%{top:78%;} 100%{top:18%;}}
+
+  /* Top HUD */
+  .hud-top{position:absolute; top:0; left:0; right:0; padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 12px; display:flex; align-items:center; justify-content:space-between; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,.55), transparent);}
+  .brand{font-family:var(--mono); font-size:13px; letter-spacing:.12em; color:var(--ink-dim); display:flex; align-items:center; gap:6px;}
+  .brand strong{color:var(--ink); font-weight:600;}
+  .dot{width:6px; height:6px; border-radius:50%; background:var(--other);}
+  .dot.busy{background:var(--amber); animation:blink 1s infinite;}
+  @keyframes blink{50%{opacity:.2;}}
+
+  .lang-select{display:flex; gap:6px; background:rgba(15,17,18,.55); backdrop-filter:blur(6px); padding:4px; border-radius:10px; border:1px solid rgba(255,255,255,.08);}
+  .lang-btn{font-family:var(--mono); font-size:12px; letter-spacing:.06em; padding:7px 11px; border-radius:7px; border:none; background:transparent; color:var(--ink-dim); cursor:pointer;}
+  .lang-btn.active{background:var(--surface-2); color:var(--amber);}
+
+  /* Bottom sheet with results */
+  .results{position:absolute; left:0; right:0; bottom:118px; max-height:52vh; overflow-y:auto; z-index:5; padding:0 12px; display:flex; flex-direction:column-reverse; gap:8px; scrollbar-width:none;}
+  .results::-webkit-scrollbar{display:none;}
+
+  .card{background:rgba(22,25,27,.88); backdrop-filter:blur(10px); border:1px solid rgba(255,255,255,.08); border-left:3px solid var(--other); border-radius:10px; padding:10px 12px; animation:riseIn .28s ease;}
+  .card.zh{border-left-color:var(--zh);}
+  .card.fr{border-left-color:var(--fr);}
+  @keyframes riseIn{from{opacity:0; transform:translateY(8px);} to{opacity:1; transform:translateY(0);}}
+
+  .card .badge{font-family:var(--mono); font-size:10px; letter-spacing:.1em; color:var(--ink-dim); text-transform:uppercase; margin-bottom:3px; display:flex; justify-content:space-between; gap:8px;}
+  .card .orig{font-size:14px; color:var(--ink-dim); margin-bottom:2px;}
+  .card .trans{font-size:16.5px; font-weight:600; line-height:1.3;}
+  .card .note{font-size:11.5px; color:var(--amber); margin-top:3px; font-family:var(--mono);}
+
+  .empty-hint{font-family:var(--mono); font-size:12px; color:var(--ink-dim); text-align:center; padding:14px; opacity:.7;}
+
+  /* Bottom controls */
+  .hud-bottom{position:absolute; left:0; right:0; bottom:0; padding:14px 20px calc(env(safe-area-inset-bottom,0px) + 18px); display:flex; align-items:center; justify-content:center; gap:26px; z-index:6; background:linear-gradient(to top, rgba(0,0,0,.65), transparent);}
+
+  .live-toggle{font-family:var(--mono); font-size:12px; letter-spacing:.08em; color:var(--ink-dim); background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); border-radius:20px; padding:10px 14px; cursor:pointer; min-width:64px;}
+  .live-toggle.on{color:#0B0D0E; background:var(--amber); border-color:var(--amber); font-weight:700;}
+
+  .capture-btn{width:70px; height:70px; border-radius:50%; border:3px solid var(--ink); background:transparent; display:flex; align-items:center; justify-content:center; cursor:pointer; padding:0;}
+  .capture-ring{width:56px; height:56px; border-radius:50%; background:var(--ink); transition:transform .12s ease, background .12s ease;}
+  .capture-btn:active .capture-ring{transform:scale(.86);}
+  .capture-btn.busy .capture-ring{background:var(--amber);}
+
+  .clear-btn{font-family:var(--mono); font-size:12px; color:var(--ink-dim); background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); border-radius:20px; padding:10px 14px; cursor:pointer; min-width:64px;}
+
+  /* Overlays */
+  .overlay{position:absolute; inset:0; background:var(--bg); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; text-align:center; padding:32px; z-index:20;}
+  .overlay h1{font-size:22px; margin:0;}
+  .overlay p{color:var(--ink-dim); font-size:14px; max-width:320px; line-height:1.5; margin:0;}
+  .primary-btn{font-family:var(--sans); font-weight:700; font-size:15px; background:var(--amber); color:#0B0D0E; border:none; padding:13px 26px; border-radius:24px; cursor:pointer;}
+  .hidden{display:none !important;}
+  .err-text{color:#E88; font-family:var(--mono); font-size:12px;}
+</style>
+</head>
+<body>
+<div id="app">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+
+  <div class="viewfinder" id="viewfinder">
+    <svg class="brackets" viewBox="0 0 200 230">
+      <path class="bracket-path" d="M10,50 L10,10 L50,10"/>
+      <path class="bracket-path" d="M150,10 L190,10 L190,50"/>
+      <path class="bracket-path" d="M190,180 L190,220 L150,220"/>
+      <path class="bracket-path" d="M50,220 L10,220 L10,180"/>
+    </svg>
+    <div class="scanline"></div>
+  </div>
+
+  <header class="hud-top">
+    <div class="brand"><span class="dot" id="statusDot"></span><strong>GLANCE</strong> <span id="statusText">ready</span></div>
+    <div class="lang-select" id="langSelect">
+      <button class="lang-btn active" data-lang="auto">AUTO</button>
+      <button class="lang-btn" data-lang="zh">中文</button>
+      <button class="lang-btn" data-lang="fr">FR</button>
+    </div>
+  </header>
+
+  <div class="results" id="results">
+    <div class="empty-hint">Point the camera at a sign, menu, or label and tap the shutter — or hit LIVE for continuous scanning.</div>
+  </div>
+
+  <footer class="hud-bottom">
+    <button class="clear-btn" id="clearBtn">CLEAR</button>
+    <button class="capture-btn" id="captureBtn"><span class="capture-ring"></span></button>
+    <button class="live-toggle" id="liveToggle">LIVE</button>
+  </footer>
+
+  <div class="overlay" id="startOverlay">
+    <h1>Glance</h1>
+    <p>Live camera translation for Chinese and French. Point, tap, and get the English meaning in seconds — built for hovering over menus, signs, and labels on the go.</p>
+    <button class="primary-btn" id="startBtn">Enable camera</button>
+    <p class="err-text" id="startErr"></p>
+  </div>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const results = document.getElementById('results');
+const captureBtn = document.getElementById('captureBtn');
+const liveToggle = document.getElementById('liveToggle');
+const clearBtn = document.getElementById('clearBtn');
+const viewfinder = document.getElementById('viewfinder');
+const statusDot = document.getElementById('statusDot');
+const statusText = document.getElementById('statusText');
+const startOverlay = document.getElementById('startOverlay');
+const startBtn = document.getElementById('startBtn');
+const startErr = document.getElementById('startErr');
+const langSelect = document.getElementById('langSelect');
+
+let currentLang = 'auto';
+let liveMode = false;
+let liveTimer = null;
+let busy = false;
+let hasResults = false;
+
+langSelect.addEventListener('click', (e) => {
+  const btn = e.target.closest('.lang-btn');
+  if (!btn) return;
+  [...langSelect.children].forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  currentLang = btn.dataset.lang;
+});
+
+async function startCamera(){
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    startOverlay.classList.add('hidden');
+  }catch(err){
+    startErr.textContent = 'Could not access camera: ' + err.message + '. Check your browser permissions and try again.';
+  }
+}
+startBtn.addEventListener('click', startCamera);
+
+function setStatus(text, isBusy){
+  statusText.textContent = text;
+  statusDot.classList.toggle('busy', !!isBusy);
+  viewfinder.classList.toggle('scanning', !!isBusy);
+  captureBtn.classList.toggle('busy', !!isBusy);
+}
+
+function captureFrame(){
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return null;
+  const maxW = 900;
+  const scale = Math.min(1, maxW / w);
+  canvas.width = w * scale;
+  canvas.height = h * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.72).split(',')[1];
+}
+
+function langHint(code){
+  if (code === 'zh') return 'Chinese (Mandarin) is the primary expected language, but detect any other visible language too.';
+  if (code === 'fr') return 'French is the primary expected language, but detect any other visible language too.';
+  return 'Auto-detect the language — it is most likely Chinese or French, but could be something else.';
+}
+
+async function scan(){
+  if (busy) return;
+  const b64 = captureFrame();
+  if (!b64){ setStatus('camera not ready', false); return; }
+  busy = true;
+  setStatus('scanning…', true);
+
+  try{
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-6",
+        max_tokens: 1000,
+        system: "You are a live camera translation assistant for a traveler. You are shown a photo captured from a phone camera hovering over real-world text (signs, menus, packaging, labels) abroad. Identify each distinct piece of legible text and translate it to English. Respond with ONLY a raw JSON array, no markdown, no code fences, no commentary. Each item: {\\\"original\\\": string, \\\"language\\\": \\\"zh\\\"|\\\"fr\\\"|\\\"other\\\", \\\"translated\\\": string, \\\"note\\\": string (optional, short context like 'menu item', 'price', 'warning', 'street sign' — omit if not useful)}. If nothing legible is visible, respond with []. Keep translations natural, concise, and traveler-friendly.",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
+            { type: "text", text: "Detect and translate all legible text in this image. " + langHint(currentLang) }
+          ]
+        }]
+      })
+    });
+
+    if (!response.ok){
+      throw new Error("API error " + response.status);
+    }
+    const data = await response.json();
+    const textBlock = (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n').trim();
+    const clean = textBlock.replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim();
+
+    let items = [];
+    try{ items = JSON.parse(clean); }catch(e){ items = null; }
+
+    if (!items){
+      addRawCard(textBlock || 'Could not parse a response.');
+    } else if (items.length === 0){
+      if (!liveMode) addEmptyCard();
+    } else {
+      items.forEach(addCard);
+    }
+    setStatus('ready', false);
+  }catch(err){
+    addRawCard('Translation failed: ' + err.message);
+    setStatus('error', false);
+  }
+  busy = false;
+}
+
+function clearEmptyHint(){
+  const hint = results.querySelector('.empty-hint');
+  if (hint) hint.remove();
+  hasResults = true;
+}
+
+function addCard(item){
+  clearEmptyHint();
+  const langClass = item.language === 'zh' ? 'zh' : item.language === 'fr' ? 'fr' : '';
+  const card = document.createElement('div');
+  card.className = 'card ' + langClass;
+  card.innerHTML =
+    '<div class="badge"><span>' + (item.language || 'text').toUpperCase() + '</span></div>' +
+    '<div class="orig">' + escapeHtml(item.original || '') + '</div>' +
+    '<div class="trans">' + escapeHtml(item.translated || '') + '</div>' +
+    (item.note ? '<div class="note">' + escapeHtml(item.note) + '</div>' : '');
+  results.appendChild(card);
+  results.scrollTop = results.scrollHeight;
+}
+
+function addRawCard(msg){
+  clearEmptyHint();
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.innerHTML = '<div class="trans">' + escapeHtml(msg) + '</div>';
+  results.appendChild(card);
+}
+
+function addEmptyCard(){
+  clearEmptyHint();
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.innerHTML = '<div class="orig">No legible text found in this frame — try moving closer or reducing glare.</div>';
+  results.appendChild(card);
+}
+
+function escapeHtml(s){
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+captureBtn.addEventListener('click', scan);
+
+liveToggle.addEventListener('click', () => {
+  liveMode = !liveMode;
+  liveToggle.classList.toggle('on', liveMode);
+  liveToggle.textContent = liveMode ? 'LIVE •' : 'LIVE';
+  if (liveMode){
+    scan();
+    liveTimer = setInterval(scan, 3000);
+  } else {
+    clearInterval(liveTimer);
+    setStatus('ready', false);
+  }
+});
+
+clearBtn.addEventListener('click', () => {
+  results.innerHTML = '<div class="empty-hint">Point the camera at a sign, menu, or label and tap the shutter — or hit LIVE for continuous scanning.</div>';
+  hasResults = false;
+});
+</script>
+</body>
+</html>
